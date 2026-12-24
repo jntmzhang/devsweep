@@ -1,0 +1,66 @@
+{
+  "name": "devsweep",
+  "version": "0.1.0",
+  "description": "Smart, context-aware disk space cleaner for developer build artifacts and stale dependencies across Node, Python, Rust, Java, and .NET.",
+  "keywords": [
+    "cli",
+    "cleaner",
+    "disk-space",
+    "node-modules",
+    "developer-tools",
+    "rust-target",
+    "venv",
+    "tui",
+    "cleanup"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "devsweep": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "start": "node ./dist/cli.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@clack/prompts": "^0.10.0",
+    "picocolors": "^1.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsup": "^8.3.6",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  },
+  "author": "jntmzhang",
+  "homepage": "https://github.com/jntmzhang/devsweep#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jntmzhang/devsweep.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jntmzhang/devsweep/issues"
+  }
+}
