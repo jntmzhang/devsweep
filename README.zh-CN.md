@@ -95,3 +95,8 @@ npm run build       # 使用 tsup 打包 CLI 与类型声明文件
 ## 📄 开源协议
 
 [MIT](./LICENSE)
+
+## Cleanup policy / 清理规则
+
+--list and --yes conflict. Automatic mode skips ambiguous outputs (including dist, build, target and virtual environments) and incomplete scans. Review these interactively. A partial cleanup returns exit code 1 even with --json. Reported bytes are estimates. Rescan before calling cleanArtifacts with fresh scan results.
+列表与自动清理参数互斥。自动模式会跳过需人工确认的目录和扫描不完整的项目。部分失败时 JSON 模式也返回 1。容量为估计值，调用清理接口前请重新扫描。

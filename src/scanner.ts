@@ -3,13 +3,7 @@ import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { getActivityTier } from './format.js';
 import { ALL_ECOSYSTEMS, DEFAULT_RULES, indexRulesByDirName, matchArtifactRule } from './rules.js';
-import type {
-  ArtifactItem,
-  Ecosystem,
-  EcosystemSummary,
-  ScanOptions,
-  ScanResult,
-} from './types.js';
+import type { ArtifactItem, Ecosystem, EcosystemSummary, ScanOptions, ScanResult } from './types.js';
 
 const SYSTEM_IGNORED_DIRS = new Set([
   '.git',
@@ -64,6 +58,7 @@ function createLimiter(concurrency: number) {
 export async function calculateDirectorySize(
   targetDir: string,
   limit = createLimiter(48),
+  onSkipped = () => {},
 ): Promise<number> {
   let total = 0;
 
@@ -72,6 +67,7 @@ export async function calculateDirectorySize(
     try {
       entries = await limit(() => readdir(current, { withFileTypes: true }));
     } catch {
+      onSkipped();
       return;
     }
 
@@ -92,7 +88,7 @@ export async function calculateDirectorySize(
               const st = await lstat(fullPath);
               total += st.size;
             } catch {
-              // Ignore transient or inaccessible files
+              onSkipped();
             }
           }),
         );
@@ -133,43 +129,32 @@ async function estimateProjectLastActive(
     }
   };
 
-  const tasks: Array<Promise<void>> = [];
-
-  for (const entry of entries) {
-    if (entry.isSymbolicLink() || artifactDirNames.has(entry.name)) {
-      continue;
-    }
-    if (entry.name === '.git') {
-      tasks.push(updateLatest(path.join(projectDir, '.git', 'index')));
-      tasks.push(updateLatest(path.join(projectDir, '.git', 'HEAD')));
-      continue;
-    }
-    const fullPath = path.join(projectDir, entry.name);
-    if (entry.isFile()) {
-      tasks.push(updateLatest(fullPath));
-    } else if (
-      entry.isDirectory() &&
-      (entry.name === 'src' || entry.name === 'app' || entry.name === 'lib' || entry.name === 'packages')
-    ) {
-      tasks.push(
-        (async () => {
-          await updateLatest(fullPath);
-          try {
-            const subEntries = await limit(() => readdir(fullPath, { withFileTypes: true }));
-            await Promise.all(
-              subEntries
-                .slice(0, 25)
-                .map((sub) => updateLatest(path.join(fullPath, sub.name))),
-            );
-          } catch {
-            // Ignore unreadable subdir
-          }
-        })(),
-      );
+  // Follow source directories to arbitrary depth, but never follow links.
+  async function inspect(base: string, children: Dirent[]): Promise<void> {
+    for (const entry of children) {
+      if (entry.isSymbolicLink() || artifactDirNames.has(entry.name)) continue;
+      const file = path.join(base, entry.name);
+      if (entry.name === '.git') {
+        await updateLatest(path.join(file, 'index'));
+        await updateLatest(path.join(file, 'HEAD'));
+        continue;
+      }
+      try {
+        const st = await limit(() => lstat(file));
+        latestMs = Math.max(latestMs, st.mtimeMs);
+        if (Date.now() - latestMs < MS_PER_DAY) return;
+        if (st.isDirectory()) {
+          await inspect(file, await limit(() => readdir(file, { withFileTypes: true })));
+          if (Date.now() - latestMs < MS_PER_DAY) return;
+        }
+      } catch {
+        // Incomplete activity evidence must never qualify as stale.
+        latestMs = Date.now();
+        return;
+      }
     }
   }
-
-  await Promise.all(tasks);
+  await inspect(projectDir, entries);
 
   if (latestMs === 0) {
     await updateLatest(projectDir);
@@ -198,6 +183,7 @@ export async function scanArtifacts(options: ScanOptions): Promise<ScanResult> {
   const allKnownArtifactNames = new Set(rules.map((r) => r.dirName));
   const limit = createLimiter(48);
 
+  let skippedDirs = 0;
   let scannedDirs = 0;
   let totalFoundBytes = 0;
   const rawItems: ArtifactItem[] = [];
@@ -213,6 +199,7 @@ export async function scanArtifacts(options: ScanOptions): Promise<ScanResult> {
     try {
       entries = await limit(() => readdir(currentDir, { withFileTypes: true }));
     } catch {
+      skippedDirs++;
       return;
     }
 
@@ -247,22 +234,26 @@ export async function scanArtifacts(options: ScanOptions): Promise<ScanResult> {
       }
 
       const fullPath = path.join(currentDir, entry.name);
-      const matchedRule = await matchArtifactRule(
-        entry.name,
-        fullPath,
-        siblingNames,
-        rulesByDirName,
-      );
+      const matchedRule = await matchArtifactRule(entry.name, fullPath, siblingNames, rulesByDirName);
 
       if (matchedRule) {
         // Prune traversal: do NOT recurse inside matched artifacts (avoids nested node_modules)
         matchedTasks.push(
           (async () => {
+            const st = await limit(() => lstat(fullPath)).catch(() => null);
+            if (!st?.isDirectory()) {
+              skippedDirs++;
+              return;
+            }
+            let incomplete = false;
             const [sizeBytes, lastActiveMs] = await Promise.all([
-              calculateDirectorySize(fullPath, limit),
+              calculateDirectorySize(fullPath, limit, () => {
+                incomplete = true;
+              }),
               getProjectLastActive(),
             ]);
 
+            if (incomplete) skippedDirs++;
             const ageDays = Math.max(0, Math.floor((now - lastActiveMs) / MS_PER_DAY));
             if (ageDays < minStaleDays || sizeBytes < minSizeBytes) {
               return;
@@ -270,6 +261,21 @@ export async function scanArtifacts(options: ScanOptions): Promise<ScanResult> {
 
             totalFoundBytes += sizeBytes;
             const item: ArtifactItem = {
+              identity: [st.dev, st.ino, st.birthtimeMs, st.ctimeMs].join(':'),
+              reviewOnly:
+                incomplete ||
+                (entry.name === 'node_modules' && !siblingNames.has('package.json')) ||
+                [
+                  'dist',
+                  'build',
+                  'bin',
+                  'obj',
+                  'target',
+                  '.venv',
+                  'venv',
+                  '.cache',
+                  'coverage',
+                ].includes(entry.name),
               path: fullPath,
               relativePath: path.relative(rootDir, fullPath) || entry.name,
               projectPath: currentDir,
@@ -297,10 +303,7 @@ export async function scanArtifacts(options: ScanOptions): Promise<ScanResult> {
       }
     }
 
-    await Promise.all([
-      ...matchedTasks,
-      ...subdirsToTraverse.map((sub) => traverse(sub, depth + 1)),
-    ]);
+    await Promise.all([...matchedTasks, ...subdirsToTraverse.map((sub) => traverse(sub, depth + 1))]);
   }
 
   await traverse(rootDir, 0);
@@ -324,6 +327,7 @@ export async function scanArtifacts(options: ScanOptions): Promise<ScanResult> {
     items: rawItems,
     totalBytes: finalTotalBytes,
     scannedDirs,
+    skippedDirs,
     durationMs: Math.round(performance.now() - startTime),
     byEcosystem,
   };

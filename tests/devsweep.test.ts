@@ -68,10 +68,7 @@ describe('context-aware multi-ecosystem scanner & cleaner', () => {
     });
     await mkdir(path.join(nodeProj, 'dist'), { recursive: true });
     await writeFile(path.join(nodeProj, 'package.json'), '{"name":"web-app"}');
-    await writeFile(
-      path.join(nodeProj, 'node_modules', 'pkg-a', 'index.js'),
-      'x'.repeat(4096),
-    );
+    await writeFile(path.join(nodeProj, 'node_modules', 'pkg-a', 'index.js'), 'x'.repeat(4096));
     await writeFile(path.join(nodeProj, 'dist', 'bundle.js'), 'y'.repeat(2048));
 
     // 2. Rust project (`target` WITH sibling `Cargo.toml`)
@@ -138,9 +135,7 @@ describe('context-aware multi-ecosystem scanner & cleaner', () => {
     });
 
     expect(staleOnly.items).toHaveLength(1);
-    expect(staleOnly.items[0]?.relativePath.replace(/\\/g, '/')).toBe(
-      'old-prototype/node_modules',
-    );
+    expect(staleOnly.items[0]?.relativePath.replace(/\\/g, '/')).toBe('old-prototype/node_modules');
     expect(staleOnly.items[0]?.activityTier).toBe('stale');
     expect(staleOnly.items[0]?.ageDays).toBeGreaterThanOrEqual(89);
   });
@@ -169,9 +164,48 @@ describe('context-aware multi-ecosystem scanner & cleaner', () => {
 
     // Boundary safety guard should reject paths outside rootDir
     const item = scan.items[0]!;
-    expect(() =>
-      assertSafeArtifactPath(item, path.join(tempRoot, 'other-subfolder')),
-    ).toThrow(/outside scan root/);
+    expect(() => assertSafeArtifactPath(item, path.join(tempRoot, 'other-subfolder'))).toThrow(
+      /outside scan root/,
+    );
+  });
+
+  it('rejects conflicting list and clean flags even in preview', async () => {
+    expect(await runCli([tempRoot, '--list', '--yes', '--dry-run', '--stale', '30'])).toBe(1);
+    expect(await runCli([tempRoot, '--yes', '--stale', '3days', '--dry-run'])).toBe(1);
+  });
+
+  it('checks nested activity and protects ambiguous outputs', async () => {
+    await mkdir(path.join(tempRoot, 'src/a/b'), { recursive: true });
+    await mkdir(path.join(tempRoot, 'dist'));
+    await writeFile(path.join(tempRoot, 'package.json'), '{}');
+    await writeFile(path.join(tempRoot, 'src/a/b/new.ts'), 'work');
+    for (const f of ['src/a/b', 'src/a', 'src', 'package.json', '.']) {
+      await utimes(path.join(tempRoot, f), 1, 1);
+    }
+    expect((await scanArtifacts({ rootDir: tempRoot, minStaleDays: 30 })).items).toHaveLength(0);
+    const { items } = await scanArtifacts({ rootDir: tempRoot });
+    expect((await cleanArtifacts(items, { automatic: true, dryRun: true })).failed).toHaveLength(1);
+    expect(() => assertSafeArtifactPath({ ...items[0]!, path: 'dist' })).toThrow();
+  });
+
+  it('refuses a replaced directory and signals partial failures in JSON mode', async () => {
+    const nm = path.join(tempRoot, 'node_modules');
+    await mkdir(nm);
+    await writeFile(path.join(tempRoot, 'package.json'), '{}');
+    const { items } = await scanArtifacts({ rootDir: tempRoot });
+    const { rename } = await import('node:fs/promises');
+    await rename(nm, nm + '-original');
+    await mkdir(nm);
+    expect((await cleanArtifacts(items, { rootDir: tempRoot })).failed).toHaveLength(1);
+    expect(await exists(nm)).toBe(true);
+    await mkdir(path.join(tempRoot, 'dist'));
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      expect(await runCli([tempRoot, '--json', '--yes', '--dry-run'])).toBe(1);
+      expect(JSON.parse(String(spy.mock.calls[0]![0])).clean.failed).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('enforces CLI safety guard when --yes is passed without --stale or --dry-run', async () => {

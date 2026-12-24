@@ -8,12 +8,7 @@ import { formatBytes, parseSize } from './format.js';
 import { ALL_ECOSYSTEMS } from './rules.js';
 import { scanArtifacts } from './scanner.js';
 import type { ArtifactItem, Ecosystem } from './types.js';
-import {
-  formatPromptOption,
-  renderArtifactTable,
-  renderHelpText,
-  renderSummaryCard,
-} from './ui.js';
+import { formatPromptOption, renderArtifactTable, renderHelpText, renderSummaryCard } from './ui.js';
 
 export const VERSION = '0.1.0';
 
@@ -28,9 +23,7 @@ function parseEcosystemFilter(raw: string): Ecosystem[] {
 
   for (const part of parts) {
     if (!valid.has(part)) {
-      throw new Error(
-        `Unknown ecosystem "${part}". Supported types: ${ALL_ECOSYSTEMS.join(', ')}`,
-      );
+      throw new Error(`Unknown ecosystem "${part}". Supported types: ${ALL_ECOSYSTEMS.join(', ')}`);
     }
     result.push(part as Ecosystem);
   }
@@ -90,7 +83,7 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
   let minStaleDays = 0;
   if (values.stale !== undefined) {
     minStaleDays = Number.parseInt(values.stale, 10);
-    if (Number.isNaN(minStaleDays) || minStaleDays < 0) {
+    if (!/^\d+$/.test(values.stale) || !Number.isSafeInteger(minStaleDays) || minStaleDays < 0) {
       console.error(pc.red(`Error: --stale must be a non-negative integer.`));
       return 1;
     }
@@ -119,7 +112,7 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
   let maxDepth = 12;
   if (values['max-depth'] !== undefined) {
     maxDepth = Number.parseInt(values['max-depth'], 10);
-    if (Number.isNaN(maxDepth) || maxDepth < 1) {
+    if (!/^\d+$/.test(values['max-depth']) || !Number.isSafeInteger(maxDepth) || maxDepth < 1) {
       console.error(pc.red(`Error: --max-depth must be a positive integer.`));
       return 1;
     }
@@ -130,6 +123,10 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
   const autoYes = Boolean(values.yes);
   const listOnly = Boolean(values.list) || (!process.stdout.isTTY && !autoYes && !jsonOutput);
 
+  if (values.list && autoYes) {
+    console.error('Conflicting options: --list and --yes');
+    return 1;
+  }
   if (autoYes && minStaleDays <= 0 && !dryRun) {
     console.error(
       pc.red(
@@ -148,8 +145,10 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
       maxDepth,
     });
 
+    if (result.skippedDirs) console.error('Skipped or incomplete directories:', result.skippedDirs);
     if (autoYes) {
       const cleanRes = await cleanArtifacts(result.items, {
+        automatic: true,
         dryRun,
         rootDir: targetDir,
       });
@@ -162,11 +161,13 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
           `${prefix} ${cleanRes.deleted.length} directories (${pc.bold(formatBytes(cleanRes.reclaimedBytes))}) in ${cleanRes.durationMs}ms.`,
         );
         if (cleanRes.failed.length > 0) {
-          console.error(pc.red(`Failed to clean ${cleanRes.failed.length} items.`));
+          console.error(
+            pc.red(`Skipped or failed to clean ${cleanRes.failed.length} items. Use --list for review.`),
+          );
           return 1;
         }
       }
-      return 0;
+      return cleanRes.failed.length ? 1 : 0;
     }
 
     if (jsonOutput) {
@@ -174,9 +175,7 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
       return 0;
     }
 
-    console.log(
-      `\n${pc.bold(pc.cyan('devsweep'))} ${pc.dim(`v${VERSION}`)} • ${pc.dim(targetDir)}\n`,
-    );
+    console.log(`\n${pc.bold(pc.cyan('devsweep'))} ${pc.dim(`v${VERSION}`)} • ${pc.dim(targetDir)}\n`);
     console.log(renderSummaryCard(result));
     console.log('');
     console.log(renderArtifactTable(result.items));
@@ -215,6 +214,7 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
     `Scan complete in ${result.durationMs}ms — found ${pc.bold(String(result.items.length))} artifact directories (${pc.bold(pc.green(formatBytes(result.totalBytes)))})`,
   );
 
+  if (result.skippedDirs) p.log.warn('Skipped or incomplete directories: ' + result.skippedDirs);
   if (result.items.length === 0) {
     p.outro(pc.green('Your workspace is already squeaky clean!'));
     return 0;
@@ -222,7 +222,7 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
 
   p.note(renderSummaryCard(result), 'Workspace Overview');
 
-  const staleItems = result.items.filter((i) => i.ageDays >= 30);
+  const staleItems = result.items.filter((i) => !i.reviewOnly && i.ageDays >= 30);
   const staleBytes = staleItems.reduce((sum, item) => sum + item.sizeBytes, 0);
 
   let selectedItems: ArtifactItem[] = [];
@@ -314,7 +314,7 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
 
   const confirmMsg = dryRun
     ? `[DRY RUN] Simulate deleting ${selectedItems.length} directories (${formatBytes(selectedBytes)})?`
-    : `Permanently delete ${selectedItems.length} directories and reclaim ${pc.bold(pc.green(formatBytes(selectedBytes)))}?`;
+    : `Permanently delete ${selectedItems.length} directories with estimated savings of ${pc.bold(pc.green(formatBytes(selectedBytes)))}?`;
 
   const confirmed = await p.confirm({
     message: confirmMsg,
@@ -351,10 +351,8 @@ export async function runCli(argv = process.argv.slice(2)): Promise<number> {
     }
   }
 
-  const summaryVerb = dryRun ? 'Would reclaim' : 'Successfully reclaimed';
-  p.outro(
-    `✨ ${summaryVerb} ${pc.bold(pc.green(formatBytes(cleanRes.reclaimedBytes)))} of disk space!`,
-  );
+  const summaryVerb = dryRun ? 'Would reclaim' : 'Estimated savings';
+  p.outro(`✨ ${summaryVerb} ${pc.bold(pc.green(formatBytes(cleanRes.reclaimedBytes)))} of disk space!`);
 
   return cleanRes.failed.length > 0 ? 1 : 0;
 }

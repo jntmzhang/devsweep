@@ -90,7 +90,7 @@ export function renderArtifactTable(items: readonly ArtifactItem[], maxRows = 50
     const plainActivity = `${item.activityTier === 'ancient' ? 'dormant' : item.activityTier} (${formatAge(item.ageDays)})`;
     const activityPadding = ' '.repeat(Math.max(0, 18 - plainActivity.length));
     const activity = formatActivityBadge(item.ageDays, item.activityTier) + activityPadding;
-    const displayPath = item.relativePath.replace(/\\/g, '/');
+    const displayPath = (item.reviewOnly ? '[review] ' : '') + item.relativePath.replace(/\\/g, '/');
 
     return `${bar} ${size}  ${eco} ${activity} ${displayPath}`;
   });
@@ -109,7 +109,7 @@ export function formatPromptOption(
   const bar = pc.cyan(renderSizeBar(item.sizeBytes, maxBytes, 8));
   const size = pc.bold(formatBytes(item.sizeBytes).padStart(9));
   const eco = formatEcosystemTag(item.ecosystem);
-  const displayPath = item.relativePath.replace(/\\/g, '/');
+  const displayPath = (item.reviewOnly ? '[review] ' : '') + item.relativePath.replace(/\\/g, '/');
   const tierHint =
     item.activityTier === 'active'
       ? `active: ${formatAge(item.ageDays)} (in use recently)`

@@ -31,6 +31,8 @@ export interface ArtifactRule {
 }
 
 export interface ArtifactItem {
+  identity?: string;
+  reviewOnly?: boolean;
   /** Absolute path to the artifact directory */
   path: string;
   /** Path relative to the scan root */
@@ -85,6 +87,7 @@ export interface EcosystemSummary {
 }
 
 export interface ScanResult {
+  skippedDirs: number;
   rootDir: string;
   items: ArtifactItem[];
   totalBytes: number;
@@ -94,6 +97,7 @@ export interface ScanResult {
 }
 
 export interface CleanOptions {
+  automatic?: boolean;
   /** Preview mode: calculates reclaimable bytes without deleting anything */
   dryRun?: boolean;
   /** Optional scan root boundary check for extra safety */

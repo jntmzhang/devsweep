@@ -1,9 +1,7 @@
-import { rm } from 'node:fs/promises';
+import { rm, realpath, lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { DEFAULT_RULES } from './rules.js';
+import { DEFAULT_RULES, matchArtifactRule } from './rules.js';
 import type { ArtifactItem, CleanFailure, CleanOptions, CleanResult } from './types.js';
-
-const KNOWN_ARTIFACT_NAMES = new Set(DEFAULT_RULES.map((r) => r.dirName));
 
 /**
  * Verify a target path is safe to delete:
@@ -12,6 +10,7 @@ const KNOWN_ARTIFACT_NAMES = new Set(DEFAULT_RULES.map((r) => r.dirName));
  * 3. Basename must match the item's declared artifact directory name
  */
 export function assertSafeArtifactPath(item: ArtifactItem, rootDir?: string): void {
+  if (!path.isAbsolute(item.path)) throw new Error('Absolute path required');
   const resolved = path.resolve(item.path);
   const parsed = path.parse(resolved);
 
@@ -20,7 +19,11 @@ export function assertSafeArtifactPath(item: ArtifactItem, rootDir?: string): vo
   }
 
   const base = path.basename(resolved);
-  if (base !== item.dirName || (!KNOWN_ARTIFACT_NAMES.has(base) && !item.rule?.dirName)) {
+  if (
+    base !== item.dirName ||
+    item.rule?.dirName !== base ||
+    path.dirname(resolved) !== item.projectPath
+  ) {
     throw new Error(`Safety check failed for unexpected directory basename: ${resolved}`);
   }
 
@@ -51,10 +54,41 @@ export async function cleanArtifacts(
     try {
       assertSafeArtifactPath(item, options.rootDir);
 
+      if (options.automatic && item.reviewOnly) throw new Error('Manual review required');
+      const st = await lstat(item.path);
+      const actual = await realpath(item.path);
+      if (
+        !st.isDirectory() ||
+        !item.identity ||
+        item.identity !== [st.dev, st.ino, st.birthtimeMs, st.ctimeMs].join(':')
+      ) {
+        throw new Error('Directory changed since scan. Rescan before cleaning.');
+      }
+      if (options.rootDir) {
+        const expected = path.resolve(await realpath(options.rootDir), item.relativePath);
+        if (
+          path.relative(expected, actual) ||
+          path.relative(options.rootDir, item.path) !== item.relativePath
+        ) {
+          throw new Error('Directory no longer matches scan root');
+        }
+      }
+      const rule = DEFAULT_RULES.find((r) => r.id === item.rule.id) ?? item.rule;
+      if (
+        rule.dirName !== item.dirName ||
+        !(await matchArtifactRule(
+          item.dirName,
+          item.path,
+          new Set(await readdir(item.projectPath)),
+          new Map([[item.dirName, [rule]]]),
+        ))
+      ) {
+        throw new Error('Project markers changed since scan');
+      }
       if (!dryRun) {
         await rm(item.path, {
           recursive: true,
-          force: true,
+          force: false,
           maxRetries: 3,
           retryDelay: 120,
         });
